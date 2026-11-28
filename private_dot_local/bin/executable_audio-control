@@ -1,0 +1,92 @@
+#!/usr/bin/python3
+
+import os
+import re
+import sys
+import subprocess
+from pathlib import Path
+
+SINK = "@DEFAULT_AUDIO_SINK@"
+SOURCE = "@DEFAULT_AUDIO_SOURCE@"
+
+def run(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+def main():
+    action = sys.argv[1] if len(sys.argv) > 1 else "show"
+    device = SINK
+
+    if action == "up":
+        run("wpctl", "set-volume", "-l", "1.0", SINK, "5%+")
+    elif action == "down":
+        run("wpctl", "set-volume", SINK, "5%-")
+    elif action == "mute":
+        run("wpctl", "set-mute", SINK, "toggle")
+    elif action == "mic":
+        device = SOURCE
+        run("wpctl", "set-mute", SOURCE, "toggle")
+    elif action == "switch":
+        run(str(Path.home() / ".local/bin/audio-toggle"))
+    elif action != "show":
+        raise ValueError("Unknown audio action")
+
+    info = run("wpctl", "inspect", device)
+    volume = run("wpctl", "get-volume", device)
+
+    match = re.search(r"Volume:\s*([\d.]+)", volume)
+    if not match:
+        raise RuntimeError("Cannot determine volume")
+
+    percent = round(float(match.group(1)) * 100)
+    muted = "[MUTED]" in volume
+
+    if device == SOURCE:
+        title = "ThinkPad — Microphone"
+        icon = "microphone-sensitivity-high"
+    elif "hdmi" in info.lower():
+        title = "ASUS VN247 — HDMI"
+        icon = "audio-volume-high"
+    else:
+        title = "ThinkPad E490 — Audio"
+        icon = "audio-volume-high"
+
+    filled = max(0, min(20, round(percent / 5)))
+    bar = "━" * filled + "─" * (20 - filled)
+
+    if muted:
+        message = f"Muted · {percent}%\n{bar}"
+        icon = "audio-volume-muted"
+    else:
+        message = f"{percent}%\n{bar}"
+
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    idfile = runtime / "audio-notification.id"
+
+    args = [
+        "notify-send",
+        "-a", "Audio Control",
+        "-t", "2000",
+        "-u", "low",
+        "-i", icon,
+        "-h", f"int:value:{min(100, percent)}",
+        "-p"
+    ]
+
+    if idfile.exists():
+        previous = idfile.read_text().strip()
+        if previous.isdigit():
+            args.extend(["-r", previous])
+
+    notification_id = run(*args, title, message)
+
+    if notification_id.isdigit():
+        idfile.write_text(notification_id)
+
+    print(f"{title}: {message}")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        print(f"Audio control error: {error}", file=sys.stderr)
+        sys.exit(1)

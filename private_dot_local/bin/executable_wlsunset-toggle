@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+
+if pgrep -u "$(id -u)" -x wlsunset >/dev/null; then
+    pkill -TERM -u "$(id -u)" -x wlsunset
+else
+    exec /usr/bin/wlsunset -T 1001 -t 1000
+fi

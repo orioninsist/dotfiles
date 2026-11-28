@@ -1,0 +1,173 @@
+// Minimal Niri session.
+// Application launcher: Super+Space or Super+D.
+// Terminal: Super+Return.
+// Exit: Super+Shift+E.
+
+input {
+    keyboard {
+        xkb {
+            layout "us,tr"
+        }
+    }
+
+    touchpad {
+        tap
+        natural-scroll
+    }
+
+    mouse {
+    }
+
+    focus-follows-mouse
+}
+
+layout {
+    gaps 8
+    center-focused-column "never"
+
+    preset-column-widths {
+        proportion 0.33333
+        proportion 0.5
+        proportion 0.66667
+    }
+
+    default-column-width {
+        proportion 0.5
+    }
+
+    focus-ring {
+        width 2
+        active-color "#89b4fa"
+        inactive-color "#45475a"
+    }
+
+    border {
+        off
+    }
+}
+
+cursor {
+    xcursor-theme "DMZ-White"
+    xcursor-size 24
+}
+
+environment {
+    MOZ_ENABLE_WAYLAND "1"
+    QT_QPA_PLATFORM "wayland"
+    XDG_CURRENT_DESKTOP "niri"
+    XDG_SESSION_TYPE "wayland"
+    GDK_BACKEND "wayland,x11"
+    GTK_THEME "Adwaita:dark"
+    XCURSOR_THEME "DMZ-White"
+    XCURSOR_SIZE "24"
+    ELECTRON_OZONE_PLATFORM_HINT "auto"
+}
+
+spawn-at-startup "/usr/lib/policykit-1-gnome/polkit-gnome-authentication-agent-1"
+spawn-at-startup "mako"
+
+prefer-no-csd
+
+binds {
+    Mod+F8 repeat=false { spawn "/home/murat/.local/bin/audio-control" "show"; }
+    // Toggle ThinkPad and ASUS HDMI audio
+    Mod+F7 repeat=false { spawn "/home/murat/.local/bin/audio-control" "switch"; }
+
+    // Audio and keyboard controls
+    XF86AudioRaiseVolume { spawn "/home/murat/.local/bin/audio-control" "up"; }
+    XF86AudioLowerVolume { spawn "/home/murat/.local/bin/audio-control" "down"; }
+    XF86AudioMute repeat=false { spawn "/home/murat/.local/bin/audio-control" "mute"; }
+    XF86AudioMicMute repeat=false { spawn "/home/murat/.local/bin/audio-control" "mic"; }
+    Mod+F4 repeat=false { spawn "/home/murat/.local/bin/audio-control" "mute"; }
+    Mod+F5 repeat=false { spawn "/home/murat/.local/bin/audio-control" "mic"; }
+    Mod+Ctrl+Space repeat=false { switch-layout "next"; }
+
+    Mod+Shift+F9 { spawn "/home/murat/.local/bin/wlsunset-toggle"; }
+    Mod+Return { spawn "kitty"; }
+
+    Mod+Space { spawn "fuzzel"; }
+    Mod+D { spawn "fuzzel"; }
+
+    Mod+Q { close-window; }
+
+    Mod+Left { focus-column-left; }
+    Mod+Right { focus-column-right; }
+    Mod+Up { focus-window-up; }
+    Mod+Down { focus-window-down; }
+
+    Mod+H { focus-column-left; }
+    Mod+L { focus-column-right; }
+    Mod+K { focus-window-up; }
+    Mod+J { focus-window-down; }
+
+    Mod+Ctrl+Left { move-column-left; }
+    Mod+Ctrl+Right { move-column-right; }
+    Mod+Ctrl+Up { move-window-up; }
+    Mod+Ctrl+Down { move-window-down; }
+
+    Mod+Ctrl+H { move-column-left; }
+    Mod+Ctrl+L { move-column-right; }
+    Mod+Ctrl+K { move-window-up; }
+    Mod+Ctrl+J { move-window-down; }
+
+    Mod+Page_Up { focus-workspace-up; }
+    Mod+Page_Down { focus-workspace-down; }
+
+    Mod+Ctrl+Page_Up { move-column-to-workspace-up; }
+    Mod+Ctrl+Page_Down { move-column-to-workspace-down; }
+
+    Mod+1 { focus-workspace 1; }
+    Mod+2 { focus-workspace 2; }
+    Mod+3 { focus-workspace 3; }
+    Mod+4 { focus-workspace 4; }
+    Mod+5 { focus-workspace 5; }
+    Mod+6 { focus-workspace 6; }
+    Mod+7 { focus-workspace 7; }
+    Mod+8 { focus-workspace 8; }
+    Mod+9 { focus-workspace 9; }
+
+    Mod+Shift+1 { move-column-to-workspace 1; }
+    Mod+Shift+2 { move-column-to-workspace 2; }
+    Mod+Shift+3 { move-column-to-workspace 3; }
+    Mod+Shift+4 { move-column-to-workspace 4; }
+    Mod+Shift+5 { move-column-to-workspace 5; }
+
+    Mod+F { maximize-column; }
+    Mod+Shift+F { fullscreen-window; }
+
+    Mod+R { switch-preset-column-width; }
+    Mod+Minus { set-column-width "-10%"; }
+    Mod+Equal { set-column-width "+10%"; }
+
+    Mod+V { toggle-window-floating; }
+    Mod+Shift+V { switch-focus-between-floating-and-tiling; }
+
+    Mod+Tab { toggle-overview; }
+
+    Print { screenshot; }
+    Ctrl+Print { screenshot-screen; }
+    Alt+Print { screenshot-window; }
+
+    Mod+Shift+E { quit; }
+    Mod+Shift+P { power-off-monitors; }
+}
+
+// ThinkPad - Left monitor
+output "eDP-1" {
+    mode "1920x1080"
+    scale 1.0
+    position x=0 y=0
+}
+
+// ASUS - Right monitor
+output "HDMI-A-1" {
+    mode "1920x1080"
+    scale 1.0
+    position x=1920 y=0
+    focus-at-startup
+}
+
+spawn-at-startup "/usr/bin/wlsunset" "-T" "1001" "-t" "1000"
+
+// LocalSend automatic startup
+spawn-at-startup "/usr/bin/localsend_app"

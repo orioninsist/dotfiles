@@ -1,0 +1,92 @@
+#!/usr/bin/python3
+
+import json
+import subprocess
+import shutil
+import time
+import sys
+
+CARD = "alsa_card.pci-0000_00_1f.3"
+ANALOG = "output:analog-stereo+input:analog-stereo"
+HDMI = "output:hdmi-stereo+input:analog-stereo"
+
+def dump():
+    return json.loads(
+        subprocess.check_output(["pw-dump"], text=True)
+    )
+
+def notify(message):
+    print(message)
+    if shutil.which("notify-send"):
+        subprocess.run(
+            ["notify-send", "-a", "Audio Output",
+             "-i", "audio-volume-high",
+             "Audio Output", message],
+            check=False
+        )
+
+def main():
+    device = next(
+        obj for obj in dump()
+        if obj.get("info", {}).get("props", {}).get(
+            "device.name") == CARD
+        and obj.get("type") == "PipeWire:Interface:Device"
+    )
+
+    params = device["info"]["params"]
+    current = params["Profile"][0]["name"]
+    target = ANALOG if current == HDMI else HDMI
+
+    profile = next(
+        p for p in params["EnumProfile"]
+        if p["name"] == target
+    )
+
+    if profile.get("available") in ("no", 1):
+        notify("HDMI audio unavailable. Check monitor connection.")
+        return 1
+
+    label = (
+        "ASUS VN247 — HDMI"
+        if target == HDMI
+        else "ThinkPad — Built-in Audio"
+    )
+
+    subprocess.run(
+        ["wpctl", "set-profile",
+         str(device["id"]), str(profile["index"])],
+        check=True
+    )
+
+    suffix = (
+        ".hdmi-stereo"
+        if target == HDMI
+        else ".analog-stereo"
+    )
+
+    sink_name = CARD.replace("alsa_card.", "alsa_output.") + suffix
+
+    for _ in range(30):
+        for obj in dump():
+            props = obj.get("info", {}).get("props", {})
+            if (
+                props.get("media.class") == "Audio/Sink"
+                and props.get("node.name") == sink_name
+            ):
+                subprocess.run(
+                    ["wpctl", "set-default", str(obj["id"])],
+                    check=True
+                )
+                notify(label)
+                return 0
+        time.sleep(0.2)
+
+    notify("Profile changed, but audio output could not be verified.")
+    return 1
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as error:
+        notify(f"Audio switch failed: {error}")
+        sys.exit(1)
