@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SATTY="$HOME/.local/bin/satty"
+
+# Select region. Escape cancels safely.
+region="$(slurp)" || exit 0
+[ -n "$region" ] || exit 0
+
+mkdir -p "$HOME/Pictures/Screenshots"
+
+# Capture screenshot and open Satty editor.
+grim -g "$region" -t ppm - |
+  "$SATTY" \
+    --filename - \
+    --output-filename \
+    "$HOME/Pictures/Screenshots/satty-%Y%m%d-%H%M%S.png" \
+    --copy-command wl-copy \
+    --actions-on-enter save-to-clipboard,exit \
+    --actions-on-escape exit

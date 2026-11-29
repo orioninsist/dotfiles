@@ -69,6 +69,15 @@ spawn-at-startup "mako"
 prefer-no-csd
 
 binds {
+
+    Mod+Shift+S {
+        spawn "/home/murat/.local/bin/niri-satty";
+    }
+
+    Mod+Shift+O {
+        spawn "/home/murat/.local/bin/niri-ocr";
+    }
+
     Mod+F8 repeat=false { spawn "/home/murat/.local/bin/audio-control" "show"; }
     // Toggle ThinkPad and ASUS HDMI audio
     Mod+F7 repeat=false { spawn "/home/murat/.local/bin/audio-control" "switch"; }
