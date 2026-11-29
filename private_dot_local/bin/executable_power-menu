@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+
+POWER_UNIT="user-power-action"
+LOCK_UNIT="user-screen-lock"
+
+for tool in systemctl systemd-run busctl sudo swaylock; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "✗ Missing tool: $tool"
+        exit 1
+    fi
+done
+
+capability() {
+    busctl call \
+        org.freedesktop.login1 \
+        /org/freedesktop/login1 \
+        org.freedesktop.login1.Manager \
+        "$1"
+}
+
+pause() {
+    read -rp "Press Enter to continue..."
+}
+
+while true; do
+    clear
+    echo "════════════════════════════════"
+    echo "       ⚡ SYSTEM POWER MENU"
+    echo "════════════════════════════════"
+    echo "1. 🔴 Shutdown"
+    echo "2. 🌙 Sleep / Suspend"
+    echo "3. 💤 Hibernate"
+    echo "4. 🔒 Lock screen"
+    echo "5. 📋 Check scheduled actions"
+    echo "6. ❌ Cancel scheduled actions"
+    echo "7. 🛠  System diagnostics"
+    echo "0. 🚪 Exit"
+    echo "════════════════════════════════"
+
+    read -rp "Select option: " CHOICE || exit 0
+
+    case "$CHOICE" in
+        1)
+            ACTION="Shutdown"
+            METHOD="CanPowerOff"
+            CMD=(/usr/bin/systemctl poweroff)
+            ;;
+        2)
+            ACTION="Suspend"
+            METHOD="CanSuspend"
+            CMD=(/usr/bin/systemctl suspend)
+            ;;
+        3)
+            ACTION="Hibernate"
+            METHOD="CanHibernate"
+            CMD=(/usr/bin/systemctl hibernate)
+            ;;
+        4)
+            ACTION="Lock screen"
+            METHOD=""
+            CMD=(/usr/bin/swaylock)
+            ;;
+        5)
+            echo "=== Power timers ==="
+            systemctl list-timers --all --no-pager \
+                "$POWER_UNIT.timer" 'hibernate-once-*'
+
+            echo "=== Screen lock timers ==="
+            systemctl --user list-timers --all --no-pager \
+                "$LOCK_UNIT.timer"
+
+            pause
+            continue
+            ;;
+        6)
+            if systemctl is-active --quiet "$POWER_UNIT.timer"; then
+                sudo systemctl stop "$POWER_UNIT.timer" &&
+                    echo "✓ Power timer cancelled."
+            fi
+
+            if systemctl --user is-active --quiet "$LOCK_UNIT.timer"; then
+                systemctl --user stop "$LOCK_UNIT.timer" &&
+                    echo "✓ Lock timer cancelled."
+            fi
+
+            echo "Menu timer cancellation completed."
+            pause
+            continue
+            ;;
+        7)
+            echo "=== System diagnostics ==="
+            echo "Desktop: ${XDG_CURRENT_DESKTOP:-Unknown}"
+            echo "Session: ${XDG_SESSION_TYPE:-Unknown}"
+            echo "Wayland: ${WAYLAND_DISPLAY:-Unavailable}"
+
+            echo
+            swaylock --version
+            systemctl --version | head -n 1
+
+            echo
+            for method in CanPowerOff CanSuspend CanHibernate; do
+                printf '%s: ' "$method"
+                capability "$method"
+            done
+
+            echo
+            if [[ -f /etc/pam.d/swaylock ]]; then
+                echo "✓ Swaylock PAM configuration exists."
+            else
+                echo "✗ Swaylock PAM configuration missing."
+            fi
+
+            echo
+            free -h
+            swapon --show
+
+            pause
+            continue
+            ;;
+        0)
+            exit 0
+            ;;
+        *)
+            echo "✗ Invalid selection."
+            pause
+            continue
+            ;;
+    esac
+
+    read -rp "Enter minutes (0 = now): " MINUTES || exit 0
+
+    if [[ ! "$MINUTES" =~ ^(0|[1-9][0-9]{0,5})$ ]]; then
+        echo "✗ Invalid number of minutes."
+        pause
+        continue
+    fi
+
+    echo "Action: $ACTION"
+    echo "Delay: $MINUTES minute(s)"
+
+    read -rp "Confirm? [y/N]: " CONFIRM
+    [[ "$CONFIRM" =~ ^[yY]$ ]] || continue
+
+    # Niri / Wayland screen locking.
+    if [[ "$CHOICE" == "4" ]]; then
+        if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
+            echo "✗ Wayland display unavailable."
+            pause
+            continue
+        fi
+
+        if ! systemctl --user import-environment WAYLAND_DISPLAY; then
+            echo "✗ Cannot configure user environment."
+            pause
+            continue
+        fi
+
+        if systemctl --user is-active --quiet "$LOCK_UNIT.timer"; then
+            systemctl --user stop "$LOCK_UNIT.timer" || continue
+        fi
+
+        if [[ "$MINUTES" == "0" ]]; then
+            swaylock || echo "✗ Screen locking failed."
+        else
+            if systemd-run --user \
+                --unit="$LOCK_UNIT" \
+                --on-active="${MINUTES}min" \
+                --collect \
+                /usr/bin/swaylock; then
+
+                echo "✓ Screen lock scheduled."
+                systemctl --user list-timers \
+                    "$LOCK_UNIT.timer" --no-pager
+            else
+                echo "✗ Screen lock scheduling failed."
+            fi
+        fi
+
+        pause
+        continue
+    fi
+
+    # System power actions.
+    sudo -v || continue
+
+    STATUS=$(sudo busctl call \
+        org.freedesktop.login1 \
+        /org/freedesktop/login1 \
+        org.freedesktop.login1.Manager \
+        "$METHOD")
+
+    if [[ "$STATUS" != 's "yes"' ]]; then
+        echo "✗ $ACTION unavailable: $STATUS"
+        pause
+        continue
+    fi
+
+    if systemctl is-active --quiet "$POWER_UNIT.timer"; then
+        read -rp "Replace existing power timer? [y/N]: " REPLACE
+        [[ "$REPLACE" =~ ^[yY]$ ]] || continue
+        sudo systemctl stop "$POWER_UNIT.timer" || continue
+    fi
+
+    if [[ "$MINUTES" == "0" ]]; then
+        sudo "${CMD[@]}" || echo "✗ Action failed."
+    else
+        if sudo systemd-run \
+            --unit="$POWER_UNIT" \
+            --description="$ACTION after $MINUTES minutes" \
+            --on-active="${MINUTES}min" \
+            --timer-property=WakeSystem=false \
+            --collect \
+            "${CMD[@]}"; then
+
+            echo "✓ $ACTION scheduled in $MINUTES minutes."
+            echo "✓ One-time action."
+            echo "✓ No automatic wake-up scheduled."
+
+            systemctl list-timers --all --no-pager \
+                "$POWER_UNIT.timer"
+        else
+            echo "✗ Scheduling failed."
+        fi
+    fi
+
+    pause
+done
