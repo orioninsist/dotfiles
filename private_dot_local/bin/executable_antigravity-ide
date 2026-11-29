@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+exec "/home/murat/.local/opt/antigravity-ide/Antigravity IDE/antigravity-ide" --password-store=gnome-libsecret "$@"

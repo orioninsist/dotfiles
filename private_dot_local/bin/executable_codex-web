@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+exec /usr/bin/google-chrome-stable \
+    --ozone-platform=wayland \
+    --app=https://chatgpt.com/codex/

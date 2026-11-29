@@ -1,0 +1,1246 @@
+#!/usr/bin/python3
+
+import os
+import sys
+import re
+import time
+import shutil
+import subprocess
+from pathlib import Path
+from datetime import datetime
+from collections import defaultdict
+
+# NOTE v1.0
+import json
+import hashlib
+import tempfile
+import fcntl
+from functools import lru_cache
+from urllib.parse import quote
+
+try:
+    import yaml
+except ImportError:
+    print("Missing dependency: PyYAML", file=sys.stderr)
+    print("Install: sudo apt install python3-yaml", file=sys.stderr)
+    sys.exit(1)
+
+
+ROOT = Path.home() / "Notes"
+ENTRIES = ROOT
+INDEX = ROOT / "TAGS.md"
+MOC = ROOT / "MOC"
+CACHE = ROOT / ".note-cache.json"
+LOCK = ROOT / ".note.lock"
+
+
+ENTRIES.mkdir(parents=True, exist_ok=True)
+
+os.environ["PATH"] = (
+    str(Path.home() / ".local/bin")
+    + ":"
+    + os.environ.get("PATH", "")
+)
+
+os.environ["NVIM_APPNAME"] = "astronvim"
+EDITOR = "nvim"
+
+
+# --------------------------------------------------
+# Frontmatter
+# --------------------------------------------------
+
+def read_note(path):
+    try:
+        content = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        print(f"Warning: {path.name}: {error}", file=sys.stderr)
+        return {}, ""
+
+    match = re.match(
+        r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)",
+        content,
+        re.DOTALL,
+    )
+
+    if not match:
+        return {}, content
+
+    try:
+        metadata = yaml.safe_load(match.group(1)) or {}
+
+        if not isinstance(metadata, dict):
+            metadata = {}
+
+        return metadata, content[match.end():]
+
+    except yaml.YAMLError:
+        print(
+            f"Warning: Invalid YAML: {path.name}",
+            file=sys.stderr,
+        )
+        return {}, content
+
+
+def raw_get_tags(path):
+    metadata, _ = read_note(path)
+
+    tags = metadata.get("tags", [])
+
+    if isinstance(tags, str):
+        tags = [tags]
+
+    if not isinstance(tags, list):
+        return []
+
+    return sorted({
+        tag.strip().lower()
+        for tag in tags
+        if isinstance(tag, str) and tag.strip()
+    })
+
+
+MOC_MARKER = "<!-- AUTO-GENERATED MOC -->"
+
+
+def is_generated_moc(path):
+    if not path.name.endswith("-MOC.md"):
+        return False
+    try:
+        with path.open(encoding="utf-8") as file:
+            return file.readline().rstrip() == MOC_MARKER
+    except (OSError, UnicodeError):
+        return False
+
+
+def all_notes():
+    return sorted(
+        (
+            path
+            for path in ENTRIES.rglob("*.md")
+            if path.is_file()
+            and path.name.lower() not in {"tags.md", "readme.md"}
+            and MOC not in path.parents
+            and not is_generated_moc(path)
+            and not any(
+                part.startswith(".")
+                for part in path.relative_to(ROOT).parts
+            )
+        ),
+        key=lambda path: (path.name, str(path)),
+        reverse=True,
+    )
+
+
+def raw_get_title(path):
+    _, body = read_note(path)
+
+    for line in body.splitlines():
+        if line.startswith("# "):
+            return line[2:].strip()
+
+    return path.stem
+
+
+# --------------------------------------------------
+# Tag index
+# --------------------------------------------------
+
+def collect_tags(notes=None):
+    result = defaultdict(list)
+
+    for path in (all_notes() if notes is None else notes):
+        for tag in expanded_tags(path):
+            result[tag].append(path)
+
+    return dict(sorted(result.items()))
+
+
+def _rebuild_index():
+    notes = all_notes()
+    tags = collect_tags(notes)
+
+    lines = [
+        "# Tag Index",
+        "",
+        f"Updated: {datetime.now().astimezone().isoformat(timespec='seconds')}",
+        "",
+        f"- Total notes: {len(notes)}",
+        f"- Unique tags: {len(tags)}",
+        "",
+        "| Tag | Files |",
+        "| :--- | ---: |",
+    ]
+
+    ordered = sorted(
+        tags.items(),
+        key=lambda item: (-len(item[1]), item[0]),
+    )
+
+    for tag, paths in ordered:
+        safe_tag = tag.replace("|", r"\|")
+        lines.append(f"| {safe_tag} | {len(paths)} |")
+
+    lines.extend(["", "## Notes by tag", ""])
+
+    for tag, paths in ordered:
+        lines.extend([
+            f"### {tag} ({len(paths)})",
+            "",
+        ])
+
+        for path in paths:
+            title = get_title(path)
+            title = title.replace("[", r"\[").replace("]", r"\]")
+            relative = quote(path.relative_to(ROOT).as_posix(), safe="/")
+
+            lines.append(f"- [{title}]({relative})")
+
+        lines.append("")
+
+    content = "\n".join(lines) + "\n"
+
+    if INDEX.exists():
+        previous = INDEX.read_text(encoding="utf-8")
+        old_body = re.sub(r"^Updated:.*$", "", previous, flags=re.M)
+        new_body = re.sub(r"^Updated:.*$", "", content, flags=re.M)
+
+        if old_body != new_body:
+            atomic_write(INDEX, content)
+    else:
+        atomic_write(INDEX, content)
+    rebuild_mocs(tags)
+
+
+# --------------------------------------------------
+# Neovim
+# --------------------------------------------------
+
+def open_note(path):
+    try:
+        subprocess.run(
+            [EDITOR, str(path)],
+            check=False,
+        )
+    finally:
+        update_toc(path)
+        rebuild_index()
+
+
+# --------------------------------------------------
+# New note
+# --------------------------------------------------
+
+def new_note():
+    while True:
+        now = datetime.now().astimezone()
+
+        filename = now.strftime(
+            "%Y-%m-%d_%H-%M-%S.md"
+        )
+
+        tag = input("Tag: ").strip().lower()
+        if not tag:
+            tag = "inbox"
+
+        target_dir = ENTRIES / tag
+        target_dir.mkdir(parents=True, exist_ok=True)
+
+        path = target_dir / filename
+
+
+
+
+        metadata = {
+            "tags": [tag],
+            "created": now.isoformat(
+                timespec="seconds"
+            ),
+        }
+
+        frontmatter = yaml.safe_dump(
+            metadata,
+            sort_keys=False,
+            allow_unicode=True,
+        )
+
+        content = (
+            "---\n"
+            + frontmatter
+            + "---\n\n"
+            + "# Title\n\n"
+        )
+
+        try:
+            with path.open("x", encoding="utf-8") as file:
+                file.write(content)
+
+            break
+
+        except FileExistsError:
+            time.sleep(0.2)
+
+    print(f"Created: {path.name}")
+
+    try:
+        subprocess.run(
+            [
+                EDITOR,
+                "+normal! G",
+                str(path),
+            ],
+            check=False,
+        )
+    finally:
+        update_toc(path)
+        rebuild_index()
+
+
+# --------------------------------------------------
+# fzf
+# --------------------------------------------------
+
+def fzf_select(
+    rows,
+    prompt="Select > ",
+    multi=False,
+    preview=False,
+    header=None,
+):
+    if not rows:
+        print("No results.")
+        return []
+
+    command = [
+        "fzf",
+        "--height=90%",
+        "--layout=reverse",
+        "--border",
+        "--info=inline",
+        "--prompt=" + prompt,
+    ]
+
+    if multi:
+        command.append("--multi")
+
+    if header:
+        command.append("--header=" + header)
+
+    if preview:
+        command.extend([
+            "--delimiter=\t",
+            "--with-nth=2..",
+            "--preview",
+            "bat --color=always --style=numbers "
+            "--paging=never -- {1}",
+            "--preview-window=right:55%:wrap",
+        ])
+
+    result = subprocess.run(
+        command,
+        input="\n".join(rows) + "\n",
+        text=True,
+        stdout=subprocess.PIPE,
+    )
+
+    if result.returncode != 0:
+        return []
+
+    return result.stdout.splitlines()
+
+
+# --------------------------------------------------
+# Browse notes
+# --------------------------------------------------
+
+def browse_notes(paths=None, prompt="Notes > "):
+    if paths is None:
+        paths = all_notes()
+
+    if not paths:
+        print("No matching notes.")
+        return
+
+    rows = []
+
+    for path in paths:
+        tags = ", ".join(get_tags(path))
+        title = get_title(path).replace("\t", " ")
+
+        rows.append(
+            f"{path}\t"
+            f"{path.stem}  |  "
+            f"{title}  |  "
+            f"[{tags}]"
+        )
+
+    selected = fzf_select(
+        rows,
+        prompt=prompt,
+        preview=True,
+        header="Enter: Open | Esc: Cancel",
+    )
+
+    if selected:
+        path = Path(
+            selected[0].split("\t", 1)[0]
+        )
+
+        open_note(path)
+
+
+# --------------------------------------------------
+# Tag filtering
+# --------------------------------------------------
+
+def browse_tags(selected_tags=None):
+    tags = collect_tags()
+
+    if not tags:
+        print("No tags found.")
+        return
+
+    if not selected_tags:
+        ordered = sorted(
+            tags.items(),
+            key=lambda item: (-len(item[1]), item[0]),
+        )
+
+        rows = [
+            f"{tag}\t{len(paths)} files"
+            for tag, paths in ordered
+        ]
+
+        selected = fzf_select(
+            rows,
+            prompt="Tags > ",
+            multi=True,
+            header=(
+                "Tab: Select multiple tags | "
+                "Enter: Filter | Esc: Cancel"
+            ),
+        )
+
+        if not selected:
+            return
+
+        selected_tags = [
+            row.split("\t", 1)[0]
+            for row in selected
+        ]
+
+    required = {
+        tag.strip().lower()
+        for tag in selected_tags
+    }
+
+    groups = [set(tags.get(tag, [])) for tag in required]
+    matches = sorted(
+        set.intersection(*groups) if groups else set(),
+        reverse=True,
+    )
+
+    browse_notes(
+        matches,
+        prompt=" + ".join(sorted(required)) + " > ",
+    )
+
+
+# --------------------------------------------------
+# Content search
+# --------------------------------------------------
+
+def search_notes(query=None):
+    if query is None:
+        query = input("Search content: ").strip()
+
+    if not query:
+        return
+
+    result = subprocess.run(
+        [
+            "rg",
+            "--files-with-matches",
+            "--ignore-case",
+            "--fixed-strings",
+            "--glob=*.md",
+            "--glob=!TAGS.md",
+            "--glob=!README.md",
+            "--glob=!MOC/**",
+            "--",
+            query,
+            str(ENTRIES),
+        ],
+        text=True,
+        stdout=subprocess.PIPE,
+    )
+
+    if result.returncode not in (0, 1):
+        print("Search failed.")
+        return
+
+    paths = sorted(
+        [
+            Path(line)
+            for line in result.stdout.splitlines()
+            if not is_generated_moc(Path(line)) and MOC not in Path(line).parents
+        ],
+        reverse=True,
+    )
+
+    browse_notes(
+        paths,
+        prompt=f"Search: {query} > ",
+    )
+
+
+# --------------------------------------------------
+# Statistics
+# --------------------------------------------------
+
+def statistics():
+    notes = all_notes()
+    tags = collect_tags(notes)
+
+    untagged = sum(
+        not get_tags(path)
+        for path in notes
+    )
+
+    print()
+    print("=" * 45)
+    print("NOTE STATISTICS")
+    print("=" * 45)
+    print(f"Total notes : {len(notes)}")
+    print(f"Unique tags : {len(tags)}")
+    print(f"Inbox notes : {len(tags.get('inbox', []))}")
+    print(f"Untagged    : {untagged}")
+    print("=" * 45)
+
+    for tag, paths in sorted(
+        tags.items(),
+        key=lambda item: (-len(item[1]), item[0]),
+    ):
+        print(f"{tag:<25} {len(paths):>5}")
+
+    print("=" * 45)
+    print(f"Index: {INDEX}")
+    print()
+
+
+# --------------------------------------------------
+# Main menu
+# --------------------------------------------------
+
+def main_menu():
+    while True:
+        options = [
+            "New note",
+            "Browse all notes",
+            "Browse by tags",
+            "Search content",
+            "Inbox",
+            "Browse MOCs",
+            "View tag index",
+            "Rebuild tag index",
+            "Statistics",
+            "Exit",
+        ]
+
+        selected = fzf_select(
+            options,
+            prompt="NOTE > ",
+            header=(
+                f"Notes: {len(all_notes())} | "
+                f"Tags: {len(collect_tags())}"
+            ),
+        )
+
+        if not selected:
+            return
+
+        choice = selected[0]
+
+        if choice == "New note":
+            new_note()
+
+        elif choice == "Browse all notes":
+            browse_notes()
+
+        elif choice == "Browse by tags":
+            browse_tags()
+
+        elif choice == "Search content":
+            search_notes()
+
+        elif choice == "Inbox":
+            browse_tags(["inbox"])
+
+        elif choice == "Browse MOCs":
+            browse_mocs()
+
+        elif choice == "View tag index":
+            rebuild_index()
+            subprocess.run(["glow", str(INDEX)])
+            input("\nPress Enter to continue...")
+
+        elif choice == "Rebuild tag index":
+            rebuild_index()
+            print(f"Updated: {INDEX}")
+            input("Press Enter to continue...")
+
+        elif choice == "Statistics":
+            statistics()
+            input("Press Enter to continue...")
+
+        elif choice == "Exit":
+            return
+
+
+# --------------------------------------------------
+# Command line
+# --------------------------------------------------
+
+def main():
+    required = [
+        "nvim",
+        "fzf",
+        "rg",
+        "bat",
+        "glow",
+    ]
+
+    missing = [
+        command
+        for command in required
+        if not shutil.which(command)
+    ]
+
+    if missing:
+        print("Missing tools:", ", ".join(missing))
+        return 1
+
+    args = sys.argv[1:]
+
+    if not args:
+        main_menu()
+        return 0
+
+    command = args[0]
+
+    if command == "new":
+        new_note()
+
+    elif command == "list":
+        browse_notes()
+
+    elif command == "tags":
+        statistics()
+
+    elif command == "tag":
+        browse_tags(args[1:])
+
+    elif command == "search":
+        search_notes(
+            " ".join(args[1:]) if len(args) > 1 else None
+        )
+
+    elif command == "inbox":
+        browse_tags(["inbox"])
+
+    elif command == "toc":
+        return toc_command(args[1:])
+
+    elif command == "moc":
+        browse_mocs()
+
+    elif command == "version":
+        print("NOTE v1.0")
+
+    elif command == "index":
+        rebuild_index()
+        print(f"Updated: {INDEX}")
+
+    elif command == "stats":
+        statistics()
+
+    elif command == "help":
+        print("""
+NOTE - Terminal Markdown Manager
+
+note                 Interactive menu
+note new             Create a note
+note list            Browse all notes
+note tags            List tags and counts
+note tag             Interactive tag selection
+note tag python      Filter by one tag
+note tag python wsl  Filter by multiple tags (AND)
+note search          Search note contents
+note search TEXT     Search directly
+note inbox           Browse inbox notes
+note index           Rebuild TAGS.md and MOCs
+note moc             Browse generated MOC files
+note toc FILE.md     Generate or update note TOC
+note version         Show application version
+note stats           Show statistics
+note help            Show this help
+""")
+
+    else:
+        print(f"Unknown command: {command}")
+        print("Use: note help")
+        return 1
+
+    return 0
+
+
+
+# MOC SUPPORT
+
+from urllib.parse import quote
+
+def expanded_tags(path):
+    result = set()
+
+    for tag in get_tags(path):
+        parts = tag.split("/")
+
+        for i in range(1, len(parts) + 1):
+            result.add("/".join(parts[:i]))
+
+    return result
+
+
+def rebuild_mocs(tags):
+    MOC.mkdir(parents=True, exist_ok=True)
+    generated = set()
+    for tag, paths in sorted(tags.items()):
+        filename = moc_filename(tag)
+        targets = [MOC / filename]
+        parts = tag.split("/")
+        if all(part and part not in {".", ".."} and not part.startswith(".") for part in parts):
+            local = ROOT.joinpath(*parts)
+            if (local.resolve().is_relative_to(ROOT.resolve())
+                    and local.resolve() != ROOT.resolve()
+                    and local.resolve() != MOC.resolve()
+                    and MOC.resolve() not in local.resolve().parents):
+                targets.append(local / filename)
+        for target in targets:
+            generated.add(target)
+            if target.is_symlink() or (target.exists() and not is_generated_moc(target)):
+                print(f"Skipping manual MOC: {target}")
+                continue
+            lines = [MOC_MARKER, "", f"# {tag} - MOC", "",
+                     f"Total notes: {len(set(paths))}", "", "## Notes", ""]
+            for note in sorted(set(paths), key=lambda p: (p.name.lower(), str(p))):
+                link = quote(Path(os.path.relpath(note, target.parent)).as_posix(), safe="/")
+                label = (get_title(note).strip() or note.stem).replace("\\", "\\\\").replace("[", r"\[").replace("]", r"\]")
+                lines.append(f"- [{label}]({link})")
+            atomic_write(target, "\n".join(lines) + "\n")
+    for old in ROOT.rglob("*-MOC.md"):
+        if old not in generated and not old.is_symlink() and is_generated_moc(old):
+            old.unlink()
+
+
+# --------------------------------------------------
+# NOTE v1.0 - Cache and utilities
+# --------------------------------------------------
+
+try:
+    metadata_cache = json.loads(
+        CACHE.read_text(encoding="utf-8")
+    )
+    if not isinstance(metadata_cache, dict):
+        metadata_cache = {}
+except (OSError, ValueError):
+    metadata_cache = {}
+
+
+def atomic_write(path, content):
+    if path.exists():
+        if path.read_text(encoding="utf-8") == content:
+            return False
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    fd, temporary = tempfile.mkstemp(
+        prefix=".note-",
+        dir=path.parent
+    )
+
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            file.write(content)
+
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
+
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+    return True
+
+
+def cached_metadata(path):
+    key = str(path)
+
+    try:
+        stat = path.stat()
+    except OSError:
+        return {"tags": [], "title": path.stem}
+
+    signature = [
+        stat.st_mtime_ns,
+        stat.st_ctime_ns,
+        stat.st_size,
+        stat.st_ino
+    ]
+
+    entry = metadata_cache.get(key)
+
+    if isinstance(entry, dict):
+        if entry.get("signature") == signature:
+            if "tags" in entry and "title" in entry:
+                return entry
+
+    metadata, body = read_note(path)
+
+    tags = metadata.get("tags", [])
+
+    if isinstance(tags, str):
+        tags = [tags]
+
+    if not isinstance(tags, list):
+        tags = []
+
+    tags = sorted({
+        tag.strip().lower()
+        for tag in tags
+        if isinstance(tag, str) and tag.strip()
+    })
+
+    title = path.stem
+
+    for line in body.splitlines():
+        if line.startswith("# "):
+            title = line[2:].strip()
+            break
+
+    entry = {
+        "signature": signature,
+        "tags": tags,
+        "title": title
+    }
+
+    metadata_cache[key] = entry
+    return entry
+
+
+def get_tags(path):
+    return cached_metadata(path)["tags"]
+
+
+def get_title(path):
+    return cached_metadata(path)["title"]
+
+
+# CACHE CONSISTENCY FIX
+
+def save_cache():
+    try:
+        disk = json.loads(CACHE.read_text(encoding="utf-8"))
+        if not isinstance(disk, dict):
+            disk = {}
+    except (OSError, ValueError):
+        disk = {}
+
+    merged = {}
+
+    for key in disk.keys() | metadata_cache.keys():
+        try:
+            stat = Path(key).stat()
+        except OSError:
+            continue
+
+        signature = [
+            stat.st_mtime_ns,
+            stat.st_ctime_ns,
+            stat.st_size,
+            stat.st_ino
+        ]
+
+        for entry in (
+            metadata_cache.get(key),
+            disk.get(key)
+        ):
+            if isinstance(entry, dict):
+                if entry.get("signature") == signature:
+                    merged[key] = entry
+                    break
+
+    atomic_write(
+        CACHE,
+        json.dumps(
+            merged,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":")
+        )
+    )
+
+    metadata_cache.clear()
+    metadata_cache.update(merged)
+
+
+def rebuild_index():
+    with LOCK.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+
+        try:
+            _rebuild_index()
+
+            existing = {str(p) for p in all_notes()}
+
+            for key in list(metadata_cache):
+                if key not in existing:
+                    del metadata_cache[key]
+
+            save_cache()
+
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def moc_filename(tag):
+    # Encode literal hyphens to distinguish them
+    # from hierarchy separators.
+    parts = [
+        quote(part, safe="_").replace("-", "%2D")
+        for part in tag.split("/")
+    ]
+
+    filename = "-".join(parts) + "-MOC.md"
+
+    if len(filename.encode("utf-8")) > 240:
+        digest = hashlib.sha256(
+            tag.encode("utf-8")
+        ).hexdigest()
+
+        filename = digest + "-MOC.md"
+
+    return filename
+
+
+def browse_mocs():
+    rebuild_index()
+
+    paths = sorted(MOC.glob("*-MOC.md"))
+
+    rows = [
+        f"{path}\t{path.name}"
+        for path in paths
+        if path.is_file()
+    ]
+
+    selected = fzf_select(
+        rows,
+        prompt="MOC > ",
+        preview=True,
+        header="Enter: View MOC | Esc: Cancel"
+    )
+
+    if selected:
+        path = selected[0].split("\t", 1)[0]
+        subprocess.run(["glow", path], check=False)
+        input("\nPress Enter to continue...")
+
+
+
+
+
+# AUTO TOC SUPPORT
+
+import unicodedata
+
+TOC_START = "<!-- AUTO-TOC:START -->"
+TOC_END = "<!-- AUTO-TOC:END -->"
+
+
+def heading_slug(title):
+    title = title.lower()
+
+    return "".join(
+        "-" if char.isspace() else char
+        for char in title
+        if char.isspace()
+        or char in "-_"
+        or unicodedata.category(char)[0] in "LNM"
+    )
+
+
+def markdown_headings(lines):
+    headings = []
+    fence = None
+    used = set()
+
+    for index, line in enumerate(lines):
+
+        match = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+
+        if match:
+            token = match.group(1)
+            rest = match.group(2)
+
+            if fence is None:
+                fence = token
+
+            elif (
+                token[0] == fence[0]
+                and len(token) >= len(fence)
+                and not rest.strip()
+            ):
+                fence = None
+
+            continue
+
+        if fence is not None:
+            continue
+
+        match = re.match(
+            r"^ {0,3}(#{1,6})[ \t]+(.+?)\s*$",
+            line
+        )
+
+        if not match:
+            continue
+
+        level = len(match.group(1))
+
+        title = re.sub(
+            r"[ \t]+#+[ \t]*$",
+            "",
+            match.group(2)
+        ).strip()
+
+        title = re.sub(
+            r"\[([^\]]+)\]\([^)]+\)",
+            r"\1",
+            title
+        )
+
+        title = title.replace("`", "")
+        title = title.replace("*", "")
+
+        base = heading_slug(title)
+
+        if not base:
+            continue
+
+        slug = base
+        count = 1
+
+        while slug in used:
+            slug = f"{base}-{count}"
+            count += 1
+
+        used.add(slug)
+
+        headings.append(
+            (index, level, title, slug)
+        )
+
+    return headings
+
+
+def update_toc(path):
+    path = Path(path)
+
+    if not path.is_file():
+        return False
+
+    if path.suffix.lower() != ".md":
+        return False
+
+    if path.is_symlink():
+        return False
+
+    if path.name.lower() in {"tags.md", "readme.md"}:
+        return False
+
+    if MOC in path.parents:
+        return False
+
+    original = path.read_text(encoding="utf-8")
+
+    if original.startswith("<!-- AUTO-GENERATED MOC -->"):
+        return False
+
+    frontmatter = re.match(
+        r"\A---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|$)",
+        original,
+        re.DOTALL
+    )
+
+    prefix = (
+        original[:frontmatter.end()]
+        if frontmatter else ""
+    )
+
+    body = (
+        original[frontmatter.end():]
+        if frontmatter else original
+    )
+
+    # Remove only our previously generated TOC.
+    pattern = (
+        r"(?m)^" + re.escape(TOC_START)
+        + r"[ \t]*\n[\s\S]*?^"
+        + re.escape(TOC_END)
+        + r"[ \t]*(?:\n|$)"
+    )
+
+    if TOC_START in body or TOC_END in body:
+        if (
+            body.count(TOC_START) != 1
+            or body.count(TOC_END) != 1
+            or not re.search(pattern, body)
+        ):
+            print(f"Skipping malformed TOC: {path.name}")
+            return False
+
+    body = re.sub(pattern, "", body, count=1)
+
+    lines = body.splitlines()
+
+    headings = markdown_headings(lines)
+
+    main_title = next(
+        (item for item in headings if item[1] == 1),
+        None
+    )
+
+    sections = [
+        item for item in headings
+        if item != main_title
+    ]
+
+    # No sections: no generated TOC.
+    if not sections:
+        if TOC_START not in original:
+            return False
+
+        content = prefix + body
+
+    else:
+        toc = [
+            TOC_START,
+            "**Table of Contents**",
+            ""
+        ]
+
+        minimum = min(item[1] for item in sections)
+
+        for _, level, title, slug in sections:
+
+            label = title.replace("\\", "\\\\")
+            label = label.replace("[", r"\[")
+            label = label.replace("]", r"\]")
+
+            indent = "  " * max(0, level - minimum)
+
+            toc.append(
+                f"{indent}- [{label}](#{slug})"
+            )
+
+        toc.append(TOC_END)
+
+        position = (
+            main_title[0] + 1
+            if main_title else 0
+        )
+
+        before = "\n".join(lines[:position]).rstrip("\n")
+        after = "\n".join(lines[position:]).lstrip("\n")
+
+        content = prefix
+
+        if before:
+            content += before + "\n\n"
+        elif prefix:
+            content += "\n"
+
+        content += "\n".join(toc)
+
+        if after:
+            content += "\n\n" + after
+
+        content += "\n"
+
+    if content == original:
+        return False
+
+    mode = path.stat().st_mode & 0o777
+
+    atomic_write(path, content)
+
+    path.chmod(mode)
+
+    return True
+
+
+def toc_command(args):
+    if len(args) != 1:
+        print("Usage: note toc FILE.md")
+        return 1
+
+    path = Path(args[0]).expanduser()
+
+    if not path.is_absolute():
+        if not path.exists():
+            path = ROOT / path
+
+    path = path.absolute()
+
+    if not path.is_file():
+        print(f"File not found: {path}")
+        return 1
+
+    if path.is_symlink():
+        print("Symbolic links are not supported.")
+        return 1
+
+    path = path.resolve()
+
+    if not path.is_relative_to(ROOT.resolve()):
+        print("File must be inside ~/Notes")
+        return 1
+
+    if path.suffix.lower() != ".md":
+        print("Markdown files only.")
+        return 1
+
+    if update_toc(path):
+        print(f"TOC updated: {path.name}")
+    else:
+        print(f"TOC unchanged or skipped: {path.name}")
+
+    rebuild_index()
+
+    return 0
+
+
+
+if __name__ == "__main__":
+    try:
+        try:
+            result = main()
+        finally:
+            if metadata_cache:
+                with LOCK.open("a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    save_cache()
+        sys.exit(result)
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled.")
+        sys.exit(0)
